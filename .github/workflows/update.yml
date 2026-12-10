@@ -1,0 +1,132 @@
+name: Update guides
+
+on:
+  schedule:
+    # Twice a day, after iptv-org republishes its API (about 06:00 UTC).
+    - cron: "23 7,19 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - config.json
+      - scripts/**
+      - .github/workflows/update.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guides
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      countries: ${{ steps.config.outputs.countries }}
+      days: ${{ steps.config.outputs.days }}
+      max_connections: ${{ steps.config.outputs.max_connections }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Test the guide pipeline
+        run: python3 -m unittest discover tests
+      - id: config
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          config = json.load(open("config.json"))
+          print("countries=" + json.dumps([code.upper() for code in config["countries"]]))
+          print(f"days={int(config.get('days', 2))}")
+          print(f"max_connections={int(config.get('max_connections', 5))}")
+          PY
+
+  grab:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        country: ${{ fromJson(needs.plan.outputs.countries) }}
+    env:
+      COUNTRY: ${{ matrix.country }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check out the iptv-org grabber
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: iptv-org/epg
+          ref: 3cfa8f66613ce4b0be7509f002efff79b49bdcb0
+          persist-credentials: false
+          path: epg
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: epg/package-lock.json
+      - name: Install the grabber
+        working-directory: epg
+        run: npm ci
+      - name: Build the channel list
+        run: python3 scripts/build_channels.py --country "$COUNTRY" --sites-md epg/SITES.md --out epg/streamup
+      - name: Grab the guide
+        working-directory: epg
+        run: |
+          code="${COUNTRY,,}"
+          npm run grab --- \
+            --channels="streamup/$code.channels.xml" \
+            --output="streamup/$code.xml" \
+            --gzip \
+            --days=${{ needs.plan.outputs.days }} \
+            --maxConnections=${{ needs.plan.outputs.max_connections }} \
+            --timeout=20000
+      - name: Check the guide
+        run: |
+          code="${COUNTRY,,}"
+          mkdir -p public
+          python3 scripts/guide_tools.py compact --guide "epg/streamup/$code.xml.gz" --out "public/$code.xml.gz"
+          python3 scripts/guide_tools.py stats --country "$COUNTRY" --guide "public/$code.xml.gz" --out "public/$code.meta.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: guide-${{ matrix.country }}
+          path: public/
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, grab]
+    # A country whose grab failed keeps the guide that is already live.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        continue-on-error: true
+        with:
+          pattern: guide-*
+          path: public
+          merge-multiple: true
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
+      - name: Keep the published guide for any country that failed
+        run: python3 scripts/guide_tools.py carry-forward --public public --base-url "${{ steps.pages.outputs.base_url }}"
+      - name: Build the index
+        run: python3 scripts/guide_tools.py index --public public
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

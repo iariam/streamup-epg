@@ -1,0 +1,8 @@
+{
+  "countries": ["US"],
+  "days": 2,
+  "max_connections": 5,
+  "prefer_sites": [],
+  "exclude_sites": [],
+  "languages": {}
+}
