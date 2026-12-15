@@ -71,7 +71,22 @@ class BuildChannelsTests(unittest.TestCase):
             '<tr><td><a href="sites/slow.example">slow.example</a></td><td align="right">9</td>'
             '<td align="center">🟡</td><td></td></tr>\n'
         )
-        self.assertEqual(build_channels.broken_sites(table), {"bad.example", "slow.example"})
+        status = build_channels.site_status(table)
+        self.assertEqual(set(status), {"good.example", "bad.example", "slow.example"})
+        self.assertEqual(build_channels.working_sites(status), {"good.example"})
+
+    def test_a_site_the_grabber_does_not_have_is_never_used(self):
+        # iptv-org's API can name a site added after the grabber's pin; the
+        # pinned grabber stops on it, so it must not reach the channel list.
+        ids = build_channels.app_channel_ids(CHANNELS, STREAMS)
+        rows = GUIDES + [guide("Movies.us", "SD", "new.example", "m")]
+        entries, summary = build_channels.select_sources(
+            "US", ids, rows, FEEDS, set(), ["new.example"], [], available={"bulk.example", "small.example"}
+        )
+        self.assertNotIn("new.example", {entry["site"] for entry in entries})
+        self.assertNotIn("broken.example", {entry["site"] for entry in entries})
+        self.assertEqual({e["xmltv_id"]: e["site"] for e in entries}["Movies.us@SD"], "bulk.example")
+        self.assertEqual(summary["with_guide"], 3)
 
     def test_lineup_matches_what_the_app_shows(self):
         ids = build_channels.app_channel_ids(CHANNELS, STREAMS)

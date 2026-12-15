@@ -11,7 +11,9 @@ This folder is that someone.
 
 1. `scripts/build_channels.py` reads the iptv-org API and lists exactly the
    channels the StreamUp Live server shows for a country, each paired with one working guide
-   source. Sources the grabber's own `SITES.md` marks as broken are skipped.
+   source. Only sources the pinned grabber's own `SITES.md` marks as working are
+   used, so a site iptv-org adds after the pin waits until the pin moves instead
+   of stopping the whole grab.
 2. The workflow runs the iptv-org grabber on that list.
 3. `scripts/guide_tools.py` keeps current and upcoming listings for 30 hours,
    bounds the XML to 20 MiB, rejects expired or empty results and writes `index.json`.

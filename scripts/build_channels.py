@@ -41,9 +41,19 @@ def load_api(name: str, api_dir: Path | None) -> list:
     return json.loads(fetch(f"{API_BASE}/{name}.json"))
 
 
-def broken_sites(sites_md: str) -> set[str]:
-    """Sites the grabber's own status table marks as anything but working."""
-    return {site for site, status in SITE_ROW.findall(sites_md) if status.strip() != "🟢"}
+def site_status(sites_md: str) -> dict[str, str]:
+    """Every site the grabber has, with its status mark from SITES.md."""
+    return {site: status.strip() for site, status in SITE_ROW.findall(sites_md)}
+
+
+def working_sites(status: dict[str, str]) -> set[str]:
+    """Sites the grabber has and marks as working.
+
+    This is an allowlist, not a blocklist: iptv-org's API follows the grabber's
+    latest code, so it can name a site the pinned grabber doesn't have yet, and
+    one channel on such a site stops the whole grab.
+    """
+    return {site for site, mark in status.items() if mark == "🟢"}
 
 
 def app_channel_ids(channels: list, streams: list) -> dict[tuple[str, str | None], str]:
@@ -109,12 +119,19 @@ def select_sources(
     excluded: set[str],
     prefer_sites: list[str],
     languages: list[str],
+    available: set[str] | None = None,
 ) -> tuple[list[dict], dict]:
-    """One guide source per lineup row of `country`, plus a summary."""
+    """One guide source per lineup row of `country`, plus a summary.
+
+    `available` names the sites the grabber can run; None means every site.
+    """
     guides_by_channel: dict[str, list] = collections.defaultdict(list)
     for row in guides:
-        if row.get("channel") and row.get("site") and row.get("site_id"):
-            guides_by_channel[row["channel"]].append(row)
+        if not (row.get("channel") and row.get("site") and row.get("site_id")):
+            continue
+        if available is not None and row["site"] not in available:
+            continue
+        guides_by_channel[row["channel"]].append(row)
     feeds = {(f["channel"], f["id"]): f for f in feeds_list}
 
     rows = [key for key, value in ids.items() if value == country]
@@ -216,20 +233,29 @@ def main() -> int:
     countries = [code.upper() for code in countries]
 
     excluded = set(config.get("exclude_sites", []))
+    status: dict[str, str] = {}
     try:
         sites_md = args.sites_md.read_text(encoding="utf-8") if args.sites_md else fetch(SITES_MD_URL).decode("utf-8")
-        broken = broken_sites(sites_md)
-        excluded |= broken
-        print(f"Skipping sites the grabber reports as broken: {sorted(broken) or 'none'}", file=sys.stderr)
+        status = site_status(sites_md)
+        if not status:
+            print("SITES.md has no site table; keeping every site.", file=sys.stderr)
     except OSError as error:
-        # Site status is a refinement; a guide built without it is still a guide.
+        # Local runs only: the workflow always passes the grabber's own copy.
         print(f"Site status unavailable ({error}); keeping every site.", file=sys.stderr)
+    available = working_sites(status) if status else None
+    if available is not None:
+        broken = sorted(set(status) - available)
+        print(f"Skipping sites the grabber reports as broken: {broken or 'none'}", file=sys.stderr)
 
     channels = load_api("channels", args.api_dir)
     streams = load_api("streams", args.api_dir)
     guides = load_api("guides", args.api_dir)
     feeds = load_api("feeds", args.api_dir)
     ids = app_channel_ids(channels, streams)
+    if status:
+        unknown = sorted({row["site"] for row in guides if row.get("site")} - set(status))
+        if unknown:
+            print(f"Skipping sites newer than this grabber (move its pin to use them): {unknown}", file=sys.stderr)
 
     args.out.mkdir(parents=True, exist_ok=True)
     summaries = []
@@ -242,6 +268,7 @@ def main() -> int:
             excluded,
             config.get("prefer_sites", []),
             config.get("languages", {}).get(country, []),
+            available,
         )
         (args.out / f"{country.lower()}.channels.xml").write_text(channels_xml(entries), encoding="utf-8")
         summaries.append(summary)
